@@ -1,13 +1,5 @@
 """
-core.py — Camada de dados e mídia baseada em IPC Socket:
-- Database: SQLite com bibliotecas cadastradas + cache de metadados de vídeo
-  (agora também guarda a identificação do último gamepad reconhecido)
-- scan_directory: varre uma pasta e separa subpastas de arquivos de vídeo
-- get_or_create_thumbnail: gera (via ffmpeg) e cacheia uma miniatura por vídeo
-- Player: Controle do executável MPV do sistema via socket IPC (Mata problemas do Wayland)
-
-Dependências do sistema:
-    sudo apt install mpv ffmpeg
+core.py — Camada de dados e mídia baseada em IPC Socket
 """
 import hashlib
 import os
@@ -26,20 +18,36 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, QTimer
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("CouchLib")
 
-APP_NAME = "htpc-app"
+APP_NAME = "couchlib"
+_LEGACY_APP_NAME = "htpc-app"  # nome interno usado antes do projeto se chamar CouchLib
 CONFIG_DIR = Path.home() / ".config" / APP_NAME
 CACHE_DIR = Path.home() / ".cache" / APP_NAME
 THUMB_DIR = CACHE_DIR / "thumbs"
 DB_PATH = CONFIG_DIR / "library.db"
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".flv", ".wmv"}
 
+def _migrate_legacy_dirs():
+    """Instalações antigas gravavam em '~/.config/htpc-app' e '~/.cache/htpc-app'
+    (nome interno de antes do projeto ser publicado como CouchLib). Migra
+    automaticamente para o novo caminho, para não perder bibliotecas e
+    configurações de quem já tinha o programa instalado."""
+    legacy_config = Path.home() / ".config" / _LEGACY_APP_NAME
+    legacy_cache = Path.home() / ".cache" / _LEGACY_APP_NAME
+    try:
+        if legacy_config.exists() and not CONFIG_DIR.exists():
+            legacy_config.rename(CONFIG_DIR)
+            logger.info(f"Config antiga migrada de {legacy_config} para {CONFIG_DIR}")
+        if legacy_cache.exists() and not CACHE_DIR.exists():
+            legacy_cache.rename(CACHE_DIR)
+            logger.info(f"Cache antigo migrado de {legacy_cache} para {CACHE_DIR}")
+    except OSError as e:
+        logger.warning(f"Não foi possível migrar dados antigos de '{_LEGACY_APP_NAME}': {e}")
+
 def ensure_dirs():
+    _migrate_legacy_dirs()
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
-# ---------------------------------------------------------------------------
-# Banco de dados
-# ---------------------------------------------------------------------------
 class Database:
     def __init__(self, db_path: Path = DB_PATH):
         ensure_dirs()
@@ -91,6 +99,26 @@ class Database:
         with self._lock:
             return self.conn.execute("SELECT * FROM libraries").fetchall()
 
+    def remove_library(self, path: str):
+        """Remove apenas a biblioteca informada (por caminho).
+
+        Antes essa operação era feita direto na UI (MainWindow._remove_library
+        em main.py), acessando self.db._lock e self.db.conn e rodando um
+        DELETE FROM libraries sem filtro — o que apagava todas as bibliotecas
+        cadastradas, não só a atual. Agora fica encapsulada aqui, como o resto
+        da camada de dados, e afeta apenas o caminho informado.
+        """
+        with self._lock:
+            self.conn.execute("DELETE FROM libraries WHERE path = ?", (path,))
+            self.conn.commit()
+
+    def clear_libraries(self):
+        """Remove todas as bibliotecas cadastradas (fallback quando não há
+        um caminho específico para remover)."""
+        with self._lock:
+            self.conn.execute("DELETE FROM libraries")
+            self.conn.commit()
+
     def get_video_cache(self, path: str):
         with self._lock:
             return self.conn.execute("SELECT * FROM video_cache WHERE path = ?", (path,)).fetchone()
@@ -107,24 +135,14 @@ class Database:
                 """,
                 (path, mtime, duration, thumb_path),
             )
-        self.conn.commit()
+            self.conn.commit()
 
     def set_resume_position(self, path: str, seconds: float):
         with self._lock:
             self.conn.execute("UPDATE video_cache SET resume_position = ? WHERE path = ?", (seconds, path))
-        self.conn.commit()
+            self.conn.commit()
 
-    # ------------------------------------------------------------------
-    # Identificação de gamepad — fallback de reconexão
-    #
-    # Guardamos o GUID (identificador estável do controle físico, não muda
-    # entre desconexões) e o nome do último gamepad reconhecido. Assim, ao
-    # reiniciar o app — ou quando mais de um controle está por perto — o
-    # GamepadManager (gamepad.py) sabe qual controle priorizar ao reconectar.
-    # ------------------------------------------------------------------
     def get_known_gamepad(self):
-        """Retorna {'guid': ..., 'name': ...} do último gamepad reconhecido,
-        ou None se nenhum ainda foi salvo."""
         with self._lock:
             guid = self.conn.execute(
                 "SELECT value FROM settings WHERE key = 'gamepad_guid'"
@@ -137,15 +155,11 @@ class Database:
         }
 
     def set_known_gamepad(self, guid: str, name: str):
-        """Salva a identificação (GUID + nome) do controle atualmente conectado."""
         if not guid:
             return
         self.set_setting("gamepad_guid", guid)
         self.set_setting("gamepad_name", name or "Gamepad desconhecido")
 
-# ---------------------------------------------------------------------------
-# Scanner de diretórios
-# ---------------------------------------------------------------------------
 def scan_directory(path: str):
     folders, videos = [], []
     try:
@@ -158,7 +172,7 @@ def scan_directory(path: str):
         if entry.name.startswith("."):
             continue
         try:
-            if entry.is_dir(follow_symlinks=False):
+            if entry.is_dir(follow_symlinks=True):
                 folders.append(entry.path)
             elif entry.is_file():
                 ext = os.path.splitext(entry.name)[1].lower()
@@ -168,9 +182,27 @@ def scan_directory(path: str):
             continue
     return folders, videos
 
-# ---------------------------------------------------------------------------
-# Thumbnails (via ffmpeg)
-# ---------------------------------------------------------------------------
+def scan_directory_recursive(base_path: str, query: str):
+    folders, videos = [], []
+    query = query.lower()
+    try:
+        for root, dirs, files in os.walk(base_path, followlinks=True):
+            # Filtra pastas ocultas para não entrarem na busca
+            dirs[:] = [d for d in dirs if not d.startswith('.')]
+
+            for d in dirs:
+                if query in d.lower():
+                    folders.append(os.path.join(root, d))
+
+            for f in files:
+                if not f.startswith('.') and query in f.lower():
+                    ext = os.path.splitext(f)[1].lower()
+                    if ext in VIDEO_EXTENSIONS:
+                        videos.append(os.path.join(root, f))
+    except OSError as e:
+        logger.warning(f"Erro ao buscar recursivamente na pasta {base_path}: {e}")
+    return sorted(folders), sorted(videos)
+
 def _thumb_path_for(video_path: str) -> Path:
     ensure_dirs()
     digest = hashlib.sha1(video_path.encode("utf-8")).hexdigest()
@@ -244,18 +276,39 @@ def request_thumbnail_async(video_path: str, db: Database, signals: ThumbnailSig
     worker = ThumbnailWorker(video_path, db, signals)
     QThreadPool.globalInstance().start(worker)
 
-# ---------------------------------------------------------------------------
-# Reprodutor MPV Controlado por Socket IPC (Agnóstico de Janela)
-# ---------------------------------------------------------------------------
+
+class SearchSignals(QObject):
+    ready = Signal(str, list, list)  # query, folders, videos
+
+class SearchWorker(QRunnable):
+    """Executa scan_directory_recursive fora da thread da interface.
+
+    Antes, LibraryView.perform_search() (em main.py) chamava
+    scan_directory_recursive() diretamente na thread principal, o que podia
+    travar a UI por um instante em bibliotecas grandes — diferente da
+    geração de thumbnails, que já rodava em QThreadPool. Este worker segue
+    o mesmo padrão do ThumbnailWorker acima.
+    """
+    def __init__(self, base_path: str, query: str, signals: SearchSignals):
+        super().__init__()
+        self.base_path = base_path
+        self.query = query
+        self.signals = signals
+
+    def run(self):
+        folders, videos = scan_directory_recursive(self.base_path, self.query)
+        self.signals.ready.emit(self.query, folders, videos)
+
+def request_search_async(base_path: str, query: str, signals: SearchSignals):
+    worker = SearchWorker(base_path, query, signals)
+    QThreadPool.globalInstance().start(worker)
+
+
 class Player(QObject):
     position_changed = Signal(float)
     duration_changed = Signal(float)
     pause_changed = Signal(bool)
     volume_changed = Signal(int)
-    # Carrega o motivo do fim de reprodução, vindo do campo "reason" do
-    # evento "end-file" do mpv: "eof" (chegou ao fim sozinho), "stop"/"quit"
-    # (usuário/app pediu pra parar), "error", ou "closed" (conexão caiu sem
-    # um end-file explícito, ex: processo morto externamente).
     end_of_file = Signal(str)
     playback_error = Signal(str)
 
@@ -273,18 +326,9 @@ class Player(QObject):
 
     def play(self, path: str, start_at: float = 0.0, volume: int = 100, loop: bool = False):
         self.stop()
-
-        # Reseta a posição conhecida: sem isso, se o usuário sair muito
-        # rápido do vídeo novo (antes do primeiro "time-pos" chegar via IPC),
-        # a posição salva seria a do vídeo ANTERIOR, associada ao path errado.
         self._current_pos = 0.0
-
-        # Controla se este ciclo de reprodução já emitiu end_of_file com um
-        # motivo real (vindo do próprio mpv), pra evitar disparo duplicado
-        # quando o socket cai logo depois de um "end-file" já recebido.
         self._eof_emitted = False
 
-        # Cria socket com nome dinâmico para evitar colisões
         socket_id = uuid.uuid4().hex[:8]
         self.socket_path = f"/tmp/htpc-mpv-ipc-{socket_id}.sock"
         if os.path.exists(self.socket_path):
@@ -304,9 +348,6 @@ class Player(QObject):
         if start_at > 0:
             cmd.append(f"--start={start_at}")
         if loop:
-            # Loop nativo do mpv: o vídeo reinicia sozinho, sem nunca mandar
-            # um "end-file" com reason="eof" — não precisamos gerenciar nada
-            # em Python pra manter o modo Loop funcionando.
             cmd.append("--loop-file=inf")
 
         try:
@@ -335,7 +376,9 @@ class Player(QObject):
                 time.sleep(0.1)
 
         if not connected:
-            logger.error("[IPC] Erro fatal: Não foi possível conectar ao Socket do MPV.")
+            msg = "Não foi possível conectar ao mpv (timeout do socket IPC)."
+            logger.error(f"[IPC] Erro fatal: {msg}")
+            self.playback_error.emit(msg)
             return
 
         self._send_cmd(["observe_property", 1, "time-pos"])
@@ -360,9 +403,6 @@ class Player(QObject):
                 logger.warning(f"[IPC] Conexão perdida ou erro: {e}")
                 break
 
-        # Só emite aqui se o mpv não mandou um "end-file" explícito antes de
-        # o socket cair (ex: processo morreu/foi morto sem esse evento).
-        # Isso evita salvar/zerar a posição duas vezes para o mesmo ciclo.
         if not self._eof_emitted:
             self._eof_emitted = True
             self.end_of_file.emit("closed")
@@ -407,8 +447,6 @@ class Player(QObject):
             logger.error(f"[IPC] Falha ao enviar comando: {e}")
 
     def set_loop(self, enabled: bool):
-        """Liga/desliga o loop nativo do mpv em tempo real, sem reiniciar
-        o vídeo (usado ao trocar de modo de reprodução durante o play)."""
         self._send_cmd(["set_property", "loop-file", "inf" if enabled else "no"])
 
     def toggle_pause(self): self._send_cmd(["cycle", "pause"])

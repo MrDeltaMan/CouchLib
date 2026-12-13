@@ -26,9 +26,9 @@ except ImportError:
     sdl2 = None
 
 AXIS_DEAD_ZONE = 8000
-AXIS_REPEAT_DELAY = 0.22
-HAT_INITIAL_DELAY = 1.0
-HAT_REPEAT_RATE = 0.15
+AXIS_REPEAT_DELAY = 0.07
+HAT_INITIAL_DELAY = 0.3
+HAT_REPEAT_RATE = 0.07
 WATCHDOG_INTERVAL = 1.0  # segundos entre checagens de "controle fantasma"
 
 
@@ -49,6 +49,7 @@ class GamepadManager(QThread):
     button_b = Signal()
     button_x = Signal()
     button_y = Signal()
+    button_y_released = Signal()
     button_back = Signal()
     button_start = Signal()
 
@@ -219,6 +220,9 @@ class GamepadManager(QThread):
         elif event.type == sdl2.SDL_JOYBUTTONDOWN:
             if self._joystick and event.jbutton.which == self._joystick_id:
                 self._handle_button(event.jbutton.button)
+        elif event.type == sdl2.SDL_JOYBUTTONUP:
+            if self._joystick and event.jbutton.which == self._joystick_id:
+                self._handle_button_up(event.jbutton.button)
         elif event.type == sdl2.SDL_JOYHATMOTION:
             if self._joystick and event.jhat.which == self._joystick_id:
                 self._handle_hat(event.jhat.value)
@@ -230,6 +234,11 @@ class GamepadManager(QThread):
         signal_name = self.BUTTON_MAP.get(index)
         if signal_name:
             getattr(self, signal_name).emit()
+
+    def _handle_button_up(self, index):
+        signal_name = self.BUTTON_MAP.get(index)
+        if signal_name == "button_y":
+            self.button_y_released.emit()
 
     def _handle_hat(self, value):
         if value == self._current_hat_value:
@@ -289,6 +298,7 @@ if __name__ == "__main__":
     gp.connected.connect(lambda name, guid: print(f"[gamepad] Conectado: {name} (GUID {guid})"))
     gp.disconnected.connect(lambda: print("[gamepad] Desconectado"))
     gp.button_a.connect(lambda: print("A"))
+    gp.button_y_released.connect(lambda: print("Y Solto"))
     gp.start()
     try:
         sys.exit(app.exec())

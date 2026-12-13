@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=CouchLib
+Comment=Gerenciador de Vídeos com Gamepad
+Exec=sh -c 'env QT_QPA_PLATFORM=xcb "/home/USER/.local/share/CouchLib/venv/bin/python3" "/home/USER/.local/share/CouchLib/src/main.py"'
+Icon=multimedia-video-player
+Terminal=false
+Type=Application
+Categories=AudioVideo;Player;
