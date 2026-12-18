@@ -17,7 +17,7 @@ Nosso objetivo não é competir com ferramentas muito mais poderosas, como o Kod
 3. Clique com o botão direito em um espaço vazio dentro da pasta, selecione "Abrir no Terminal" (ou equivalente) e rode o seguinte comando:
 
    ```
-   ./install.sh
+./install.sh
    ```
 
 4. Após o comando, o instalador irá detectar sua distro (espero que não seja algo obscuro, tipo a Distro do Luan Santana) e fará a instalação adequada, mas antes, caso ele peça sua senha, digite-a. Em caso de medinho, envie o `install.sh` para sua equipe de TI favorita (ou para alguma IA); ou veja você mesmo, abrindo o arquivo com qualquer programa de texto, e você poderá auditar por conta própria que não tem nada de malicioso em permitir que o seu PC o execute. Após digitar sua preciosa chave, o script irá instalar o CouchLib. Aguarde, ele fará o processo por você...
