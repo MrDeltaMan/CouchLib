@@ -24,7 +24,7 @@ Nosso objetivo não é competir com ferramentas muito mais poderosas, como o Kod
 
 5. Tudo pronto! Digite "CouchLib" no menu de aplicativos do seu sistema e clique no ícone para iniciar. Olha que fácil!
 
-6. Uma dica extra (opcional): o autor desse projeto também tem o Blaster, que é outro programa Linux feito para criar atalhos de desktop usando gamepads. Caso queira remover totalmente a fricção e abrir o CouchLib já pelo controle (seu preguiçoso), você pode acessar o [Blaster](https://github.com/MrDeltaMan/Blaster) e baixar o protótipo por lá. Infelizmente, só tem para `.deb`, mas o código está inteiro lá para compilar, e é Python, não deve ser difícil de fazer funcionar na sua distro que não seja Debian.
+6. Uma dica extra (opcional): o autor desse projeto também tem o Blaster, que é outro programa Linux feito para criar atalhos de desktop usando gamepads. Caso queira remover totalmente a fricção e abrir o CouchLib já pelo controle (seu preguiçoso), você pode acessar o [Blaster](https://github.com/MrDeltaMan/Blaster) e baixar o protótipo por lá.
 
 Lá, você coloca como comando:
 
