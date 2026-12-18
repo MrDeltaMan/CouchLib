@@ -16,7 +16,7 @@ Nosso objetivo não é competir com ferramentas muito mais poderosas, como o Kod
 
 3. Clique com o botão direito em um espaço vazio dentro da pasta, selecione "Abrir no Terminal" (ou equivalente) e rode o seguinte comando:
 
-   ```bash
+   ```
    ./install.sh
    ```
 
